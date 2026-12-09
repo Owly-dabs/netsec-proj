@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+# Stage-localisation evaluation + drift-adaptive normalisation (final-presentation additions).
+# Usage: bash scripts/run_improvements.sh   (from the repo root, after scripts/run_all.sh)
+#
+# 1. Re-scores the already trained GDN models (models/*.pkl, no retraining) so their
+#    results gain the family-wise stage thresholds and the SWaT stage-localisation scores.
+# 2. Adds the rolling-normalisation variant (_rolling): same trained model, causal
+#    drift-adaptive error statistics. Trains from scratch only if no saved model exists.
+# 3. Every run also scores the two-timescale alarm (rolling score OR operating envelope);
+#    scripts/boiling_frog.py then tests all three alarms against slow synthetic tank ramps.
 set -uo pipefail
 PY=.venv/bin/python
 [[ -x $PY ]] || PY=.venv/Scripts/python.exe
@@ -20,5 +29,6 @@ for seed in 0 1 2; do
   score swat $seed _rolling --norm-stats rolling
   [[ -f data/processed/wadi_test.parquet ]] && score wadi $seed _rolling --norm-stats rolling
 done
+$PY scripts/boiling_frog.py || echo "FAILED boiling_frog"   # slow-ramp attack vs fixed / rolling / two-timescale
 $PY scripts/report.py > /dev/null && $PY scripts/figures.py
 echo ALL_DONE
