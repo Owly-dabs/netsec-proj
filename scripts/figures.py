@@ -129,7 +129,6 @@ def stage_heatmap(run: str) -> Path | None:
 
 
 def boiling_frog() -> Path | None:
-    """Detection rate of slow tank ramps: GDN rolling alone vs two-timescale, with chance level."""
     f = RESULTS / "boiling_frog.json"
     if not f.exists():
         return None
