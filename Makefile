@@ -8,6 +8,8 @@ install:
 
 start:
 	@test -f data/processed/swat_test.parquet || .venv/bin/python -m swatad.convert
-	trap 'kill 0' INT TERM EXIT; .venv/bin/python -m swatad.serve & cd simulation && DETECTOR_URL=http://127.0.0.1:8000 npm start
+	trap 'kill 0' INT TERM EXIT; .venv/bin/python -m swatad.serve & \
+	until curl -sf http://127.0.0.1:8000/health >/dev/null; do sleep 1; done; \
+	cd simulation && DETECTOR_URL=http://127.0.0.1:8000 npm start
 
 .PHONY: install start
