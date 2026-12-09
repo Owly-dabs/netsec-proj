@@ -1,6 +1,7 @@
 *.zip
 data/
-models/
+models/*
+!models/swat_gdn_s0.pkl
 .venv/
 results/*.npz
 __pycache__/

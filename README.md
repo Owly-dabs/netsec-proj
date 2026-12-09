@@ -1,268 +1,127 @@
-# swatad: ML attack detection on SWaT / WADI
+# swatad: ML attack detection on the SWaT water-treatment plant
 
-> **New here? Start with [`GETTING_STARTED.md`](GETTING_STARTED.md)**: install, data, first run, results and demo, step by step (Windows and macOS/Linux).
+We reproduce two published unsupervised detectors, **USAD** (KDD 2020) and **GDN** (AAAI 2021), and two classical baselines, **PCA** and **Isolation Forest**, on the iTrust SWaT dataset (Dec 2015), with WADI (A2, Nov 2019) as a second dataset. We evaluate them more strictly than the papers do, add alarms that name the attacked plant stage, and show the detector running live in a 3D model of the plant.
 
-Reproduces published unsupervised anomaly detectors (**USAD**, **GDN**) and two classical baselines (**PCA**, **Isolation Forest**) on the iTrust SWaT (Dec 2015) and WADI (A2, Nov 2019) water-treatment datasets. It evaluates them more strictly than the papers do, and adds plant-aware (per-stage) alarm logic.
+Models train on **normal data only**. Attack labels are used only for evaluation.
 
-Paradigm: semi-supervised. Models train on **normal data only**. Attack labels are used only for evaluation (and for the `best_f1` oracle threshold, which is always reported under that name).
+## Demo video
 
-Design rationale and the original task breakdown are in `IMPLEMENTATION_PLAN.md`. The course brief is in `instructions.md`.
+[![Demo: the trained GDN detecting attacks on the 3D SWaT plant](demo/group16_demo_poster.jpg)](demo/group16_demo.mp4)
 
-## How to run
+[`demo/group16_demo.mp4`](demo/group16_demo.mp4) (73 s, subtitled) shows the trained GDN running live on the SWaT recording:
 
-### 1. Setup (Python 3.10, CPU only)
+- A recorded attack on a chemical dosing pump is caught 10 s in, in plant time, then repaired.
+- A recorded attack on tank T301 is missed.
+- We inject an attack on pump P501 by clicking it, and the model catches it.
+- False alarms on healthy stages are checked and dismissed.
+
+Idle stretches are cut. The detector was started at test step 660 (`python -m swatad.serve --start 660`) so that the attacks arrive within the first minute.
+
+## Run it
+
+You need **Python 3.10, 3.11 or 3.12** and **Node.js 20.10 or later**. PyTorch 2.3.1 has no build for Python 3.13 or later. On Windows, run the commands in Git Bash or WSL.
 
 ```bash
-python3.10 -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
+make install    # Python venv + dependencies, then builds the 3D simulation
+make start      # trained GDN + 3D plant at http://localhost:3000. Ctrl-C stops both.
 ```
 
-### 2. Get the data
+If `python3.11` is not on your PATH, name another version: `make install PYTHON=python3.12`.
 
-The raw iTrust files are not in git. Request them from iTrust (SUTD) and place them as:
+`make start` needs the SWaT data, which iTrust (SUTD) distributes on request and which is not in this zip. Place the two files as:
 
 ```
 data/raw/swat/SWaT_Dataset_Normal_v1.xlsx
 data/raw/swat/SWaT_Dataset_Attack_v0.xlsx
-data/raw/wadi/WADI.A2_19 Nov 2019/WADI_14days_new.csv
-data/raw/wadi/WADI.A2_19 Nov 2019/WADI_attackdataLABLE.csv
 ```
 
-Convert once to Parquet (slow because of the xlsx reads, fast afterwards):
+On the first run, `make start` converts them to `data/processed/*.parquet`, which takes about 3 minutes. The trained model `models/swat_gdn_s0.pkl` is included, so nothing is retrained.
 
-```bash
-python -m swatad.convert      # writes data/processed/{swat,wadi}_{train,test}.parquet
-```
+### What the demo shows
 
-### 3. Run an experiment
+The detector replays the SWaT test recording at 20× real time. The trained GDN scores each 10-second step as it arrives. Tank levels and pumps follow the recorded values.
 
-One run is one (dataset, model, seed):
+- **Recorded attacks** appear on their equipment when the recording reaches them, the first after about 1.5 minutes. The log shows whether the model caught each one and how long it took, in plant time.
+- **Click a component** to inject an attack on its signal: a step change, a frozen value or an oscillation. Click again to stop it. The model scores the tampered signal.
+- **Drag** to rotate, **scroll** to zoom, **Shift-drag** to pan. **Auto** starts random attacks.
 
-```bash
-python -m swatad.run --dataset swat --model gdn --seed 0
-```
+On this model, 19 of the 46 recorded attack-on-equipment cases are detected, after a median of 50 s. Injected step changes on signals that rarely change, such as standby pumps, UV401 and the PLCs, are usually caught. Frozen readings are never caught, because GDN forecasts from the last 5 steps only.
 
-| Flag | Meaning |
-|---|---|
-| `--dataset {swat,wadi}` | which dataset |
-| `--model {pca,iforest,usad,gdn}` | which detector (all four are interchangeable) |
-| `--seed N` | RNG seed (default 0; the report uses 0, 1, 2) |
-| `--epochs N` | override USAD/GDN epochs |
-| `--quick` | 5% of train, 2 epochs. Smoke test only; metrics are meaningless and the model is not saved |
-| `--reuse` | load the fitted model from `models/` and skip training |
-| `--tag _x` | suffix on output file names (keeps variants apart) |
-| `--config-from {swat,wadi}` | use the other dataset's hyperparameters (transfer experiment) |
-| `--norm-stats {val,test,rolling}` | GDN error normalisation statistics (see Design notes) |
-| `--norm-window N` | window for `--norm-stats rolling`, in 10 s steps (default 8640 = 24 h) |
-| `--reuse-tag T` | with `--reuse`: load the model saved under tag `T` (e.g. `''`) and write results under `--tag` |
-| `--drift-tol 1.5` | drop sensors that drift out of the train range on validation data |
+## Implementation
 
-Rough cost on CPU: PCA and iForest take seconds to minutes. USAD and GDN take minutes to tens of minutes per run (GDN on SWaT was about 5 min per run here).
+### Dataset
 
-Run the whole grid (3 seeds, all models, both datasets, plus the variants). It is resumable and skips runs whose `results/<name>.json` exists:
+| | Train (normal) | Test | Signals | Attacks |
+|---|---|---|---|---|
+| SWaT Dec 2015 | 495,000 s | 449,919 s (12.1% attack) | 51 | 35 events |
+| WADI A2 2019 | 784,571 s | 172,801 s (5.8% attack) | 93 after cleaning | 14 events |
 
-```bash
-bash scripts/run_all.sh
-```
+Preprocessing follows GDN so our numbers are comparable to the paper (`data.py`):
 
-Re-score without retraining. Each full (non-`--quick`) run pickles its fitted detector to `models/<name>.pkl`. Re-run the same command with `--reuse` to load it and redo scoring, thresholds and metrics:
+1. Median-downsample by 10, to one row per 10 s. A block counts as attack if at least half its rows are.
+2. Drop the first 6 h of training, while tanks fill and pumps start.
+3. Min-max scale with training min/max, without clipping, because out-of-range values are attack signal.
+4. Hold out the last 10% of training as validation. All thresholds come from it.
 
-```bash
-python -m swatad.run --dataset swat --model gdn --seed 0 --reuse
-```
+### Models
 
-Use identical dataset, model, seed and tag. `--epochs` and other model flags are ignored when reusing. Models trained before this feature existed have no pickle.
+All four implement one interface (`models/base.py`): `fit(train, val)` and `score(x) -> (T,)`, so comparing detectors means changing one flag.
 
-### 4. Run the tests
-
-```bash
-python -m pytest -q
-```
-
-## How to see results
-
-```bash
-python scripts/report.py     # results/*.json -> results/summary.md
-python scripts/figures.py    # results/*_scores.npz -> results/fig_*.png
-```
-
-- **Console:** each run prints one line per threshold rule (point-wise F1, point-adjusted F1, composite F1, events detected).
-- **`results/<dataset>_<model><tag>_s<seed>.json`:** all metrics for one run, plus config, training time and loss history.
-- **`results/<dataset>_<model><tag>_s<seed>_scores.npz`:** raw anomaly scores, labels and validation scores for plotting or custom analysis. GDN also stores per-sensor scores.
-- **`results/summary.md`:** mean ± std over seeds for every model × threshold rule, one table per dataset.
-- **`results/fig_*.png`:** score traces with attacks shaded (`fig_trace_*`), point-wise vs point-adjusted bars (`fig_protocols_*`) and per-stage alarm heatmaps (`fig_stages_*`).
-- **`results/published.json`:** the published numbers to compare against.
-
-Only the figures, `summary.md` and `published.json` are tracked in git. The per-run JSON, `.npz` and logs are regenerated by running the grid, so they are git-ignored. `data/` and `models/` are also ignored.
-
-## Execution flow
-
-`python -m swatad.run` (`src/swatad/run.py:main`):
-
-1. **Parse arguments** and build the output name `<dataset>_<model><tag>_s<seed>`.
-2. **Load data** with `data.load_split`: median-downsample, drop the start-up transient, split off validation, min-max scale, and optionally drop drifting sensors.
-3. **Build the detector** from `MODEL_DEFAULTS[(dataset, model)]` (paper hyperparameters), or from the other dataset with `--config-from`.
-4. **Fit** on the train set, using validation data for early stopping and statistics (`det.fit(train, val)`). The fitted detector is pickled to `models/`. With `--reuse` it is loaded instead.
-5. **Score** the test and validation sets (`det.score(x)`). It returns one anomaly score per time step.
-6. **Choose thresholds:**
-   - `best_f1`: oracle, picked with test labels. This is what most papers report.
-   - `val_max`: the highest validation score (GDN's rule).
-   - `val_q999`: the 99.9th percentile of validation scores.
-7. **Evaluate** each threshold with `metrics.evaluate`: point-wise, point-adjusted, event-level and composite metrics, time to detect, ROC-AUC and PR-AUC.
-8. **Plant-aware alarms** (`alarms.py`):
-   - `val_q999_persist` applies a k-of-n persistence rule to the `val_q999` alarms (alarm if at least 3 of the last 5 steps exceed the threshold).
-   - Models that expose per-sensor scores (GDN) also get `stage_q999` and `stage_q999_persist`. These use a separate threshold per process stage (the digit in the tag name, so `LIT301` is stage 3). An alarm names the stage that fired.
-   - `stage_fw` and `stage_fw_persist` do the same with **family-wise** stage thresholds (see below).
-   - On SWaT, `localise.py` scores **which stage** each alarm names against published root-cause labels (`stage_localisation` in the JSON).
-9. **Write outputs:** the JSON, the scores `.npz` and a printed summary line.
-
-`scripts/run_all.sh` loops this over seeds and variants. `report.py` and `figures.py` aggregate the outputs.
-
-## Architecture
-
-```
-data/raw  --convert-->  data/processed (Parquet)
-                              |  data.load_split
-                              v
-                    Split(train, val, test, test_labels, columns)
-                              |
-        +---------+-----------+-----------+---------+
-        |   pca   |  iforest  |   usad    |   gdn   |   <- same Detector interface
-        +---------+-----------+-----------+---------+
-                              |  score(x) -> (T,)   (+ sensor_scores for GDN)
-                              v
-              thresholds  ->  metrics.evaluate  ->  alarms (stage-wise, k-of-n)
-                              |
-                              v
-               results/*.json + *_scores.npz  ->  report.py / figures.py
-```
-
-```
-src/swatad/
-  convert.py        raw xlsx/csv -> Parquet (one-off)
-  data.py           load, downsample, scale, split, sliding windows, drift guard
-  metrics.py        thresholds and all metrics
-  alarms.py         stage_of, stage thresholds (per-stage, family-wise), stage alarms, k_of_n
-  localise.py       SWaT root-cause labels -> true stage per attack; stage-localisation scoring
-  run.py            CLI: one (dataset, model, seed) run
-  models/
-    base.py         Detector protocol, pad_scores, seeding
-    baselines.py    PCADetector, IForestDetector
-    usad.py         USADDetector
-    gdn.py          GDNDetector (dense graph attention, no torch_geometric)
-scripts/            run_all.sh, run_improvements.sh, report.py, figures.py
-tests/              test_data, test_metrics, test_models, test_alarms, test_run
-presentation/       interim slide decks
-```
-
-**The four models are interchangeable.** Each implements the same `Detector` protocol (`models/base.py`):
-
-```python
-det.fit(train: np.ndarray, val: np.ndarray)   # (T, N) scaled arrays
-det.score(x: np.ndarray) -> np.ndarray        # shape (T,), higher = more anomalous
-```
-
-The runner, metrics, thresholds and report code only see that interface, so switching `--model` is the only change needed to compare detectors. Windowed models (USAD, GDN) front-pad their scores with the first valid score so that every score aligns with its time step and its label. A model that also offers `sensor_scores(x) -> (T, N)` (GDN) automatically gets the per-stage alarms.
-
-| Model | Source | Score | Main settings |
+| Model | Source | Anomaly score | Settings |
 |---|---|---|---|
-| `pca` | Shyu et al. 2003 | squared reconstruction error | keep 95% of variance |
+| `pca` | Shyu et al. 2003 | squared reconstruction error | 95% variance kept |
 | `iforest` | Liu et al. 2008 | negative isolation score | 200 trees |
-| `usad` | Audibert et al., KDD 2020 | `α‖W−AE1(W)‖² + β‖W−AE2(AE1(W))‖²` | window 12 (SWaT) / 10 (WADI), latent 40, α=β=0.5, 70 epochs |
-| `gdn` | Deng & Hooi, AAAI 2021 | max over sensors of robust-normalised forecast error, 3-step average | window 5, embed 64/128, top-k 15/30 (SWaT/WADI), 50 epochs, patience 10 |
+| `usad` | Audibert et al., KDD 2020 | two-decoder adversarial autoencoder reconstruction error | window 12, latent 40, 70 epochs |
+| `gdn` | Deng & Hooi, AAAI 2021 | max over sensors of normalised forecast error | window 5, embed 64, top-k 15, 50 epochs |
 
-## Design notes and justification
+GDN learns a graph of which sensors predict each other and forecasts each sensor from the last 50 s. It is our main model because it gives one score per sensor, which we group by plant stage (the digit in the tag: `LIT301` is stage 3).
 
-**Preprocessing** (follows GDN so published numbers are comparable; see `data.py`):
+### Our additions
 
-1. **Strip column names, drop timestamps.** Raw SWaT headers contain stray spaces.
-2. **Label cleaning.** Any SWaT label other than `Normal` counts as an attack (the files contain typos such as `A ttack`). WADI labels map `-1` to attack and `1` to normal.
-3. **WADI column cleaning.** Drop columns that are all-NaN or constant in train (they would divide by zero when scaled), then forward-fill and fill any remaining NaN with 0.
-4. **Median downsample by 10.** It cuts compute 10× and suppresses sensor noise. A block is labelled attack if at least 50% of its rows are.
-5. **Drop the first 2,160 downsampled train rows** (6 h), because tanks are still filling and pumps are switching on.
-6. **Min–max scale with train min/max, no clipping.** Out-of-range test values carry attack signal.
-7. **Validation split.** The last 10% of train, in time order, is held out. Thresholds and score-normalisation statistics come from it, with no labels or test data.
+1. **Deployable thresholds.** Most papers report F1 at the best threshold chosen with test labels (`best_f1`). We also report `val_q999`, the 99.9th percentile of normal validation scores, with a 3-of-5 persistence rule.
+2. **Stage alarms with one false-alarm budget** (`alarms.stage_thresholds_fw`). Six independent 99.9% stage thresholds allow up to six times the false alarms. We pick one quantile level for all stages so that any stage alarms on 0.1% of validation steps.
+3. **Rolling normalisation** (`--norm-stats rolling`). The official GDN code normalises errors with statistics from the whole test set, which uses future data. We normalise each sensor by its own previous 24 h, ignoring steps that already look like attacks, so an attack is not learned as normal.
+4. **Two-timescale alarm** (`alarms.envelope_*`). A rolling baseline adapts to slow change, so a slow enough ramp can go unnoticed (the "boiling frog"). We add an operating envelope that never adapts: tank levels, flows and pressures must stay within their training range plus a tolerance taken from validation data. The alarm fires when either the GDN channel or the envelope channel fires.
+5. **Drift guard** (`--drift-tol`, WADI). WADI sensor `2B_AIT_002_PV` is already 4× outside its training range on normal validation data. The guard drops sensors like this using validation data only.
 
-**Evaluation beyond the papers:**
-- Point-adjust (a whole attack counts as detected if any point is) inflates F1, so each run reports both point-wise and point-adjusted numbers.
-- Event-level recall and precision, composite F1 (Garg et al. 2021) and time to detect show how many attacks are caught and how fast.
-- The `best_f1` threshold needs test labels and is not deployable. `val_max` and `val_q999` use only normal data and show realistic performance. They are much lower than `best_f1` for every model.
+## Evaluation
 
-**GDN normalisation.** The official GDN code normalises errors with test-set statistics. This repo defaults to validation statistics (stricter and deployable). `--norm-stats test --tag _teststats` reproduces the official behaviour.
+### Experiment design
 
-**Drift guard** (`--drift-tol`, original modification). WADI sensor `2B_AIT_002_PV` is already about 4× outside its training range on normal validation data, so it flags most of the test set for reasons unrelated to attacks. The guard drops columns whose validation values exceed the train range by more than the tolerance. It uses normal data only, drops exactly this sensor on WADI, and drops nothing on SWaT. Its results use the `_drift` tag.
+- **Seeds.** Every number is the mean ± std over seeds 0, 1 and 2.
+- **Metrics.** Point-wise F1, point-adjusted F1 (counts a whole attack if any point is flagged, which inflates scores), composite F1 (Garg et al. 2021), event recall, time to detect, ROC-AUC and PR-AUC.
+- **Stage localisation.** For each detected SWaT attack, we check whether the alarm names the truly attacked stage. The ground truth is the root-cause list published by Garg et al. (IEEE TNNLS 2021). 33 of the 35 attacks have one. *Onset* takes the first stage whose alarm starts during the attack; *peak* takes the stage furthest above its threshold. Chance is 0.20.
+- **Boiling-frog test** (`scripts/boiling_frog.py`). We ramp a tank level (LIT101, LIT301 or LIT401) to 25% beyond its training range over 10 minutes to 12 hours, inside attack-free stretches of the real test set. A ramp counts as detected when a new alarm starts during it. The same windows without a ramp give the chance rate.
 
-**Transfer.** `--config-from swat` runs WADI with SWaT's hyperparameters, without re-tuning (`_transfer` tag).
+### Results on SWaT
 
-**Reproducibility.** Seeds are fixed everywhere (`torch.manual_seed`, `np.random.seed`, sklearn `random_state`). Reported numbers are mean ± std over seeds 0, 1, 2. Windows are strided views, not copies, to keep WADI within memory.
+Deployable threshold (`val_q999`):
 
-## Stage detection and model improvements (final presentation)
-
-Run after `scripts/run_all.sh` (it re-scores the saved GDN models, so no retraining is needed):
-
-```bash
-bash scripts/run_improvements.sh   # then results/summary.md and results/fig_stages_*.png
-```
-
-### 1. Ground-truth check of stage detection (`localise.py`)
-
-Before this, the stage alarms were only scored as "did *any* stage fire during the attack". Whether the named stage was the attacked one was never checked. Now each SWaT attack gets its true stage(s) from the root-cause labels published by Garg et al. (IEEE TNNLS 2021; list copied from their MIT-licensed code, `github.com/astha-chem/mvts-ano-eval`). 33 of the 35 attack segments have a usable root cause. The loader maps downsampled events back to the 1 s attack segments by overlap and refuses to score if the segment count does not match.
-
-Each detected attack gets one answer:
-
-- **onset**: the first stage whose alarm *starts* during the attack. Stages already alarming in the minute before are ignored, as an operator would ignore a stage that has been red all day.
-- **peak**: the alarmed stage furthest above its threshold.
-
-Reported per run: `onset_acc`, `peak_acc`, `any_hit` (a true stage is among the alarmed ones), `stage_precision`, mean number of alarmed stages, and `onset_acc_all` (misses count as wrong). The stage heatmap now outlines the truly attacked stage of every attack in orange.
-
-### 2. Family-wise stage thresholds (`alarms.stage_thresholds_fw`)
-
-Giving each of the 6 stages its own 99.9% threshold lets the plant-wide false-alarm rate reach up to 6 × 0.1%. This partly explains why `stage_q999` had the lowest precision (0.15 on SWaT). `stage_fw` instead picks one common quantile level for all stages by bisection, so that *any* stage alarms on 0.1% of validation steps (as closely as the finite validation set allows). Stage alarms then cost no more false alarms than one global threshold. Validation data only, no labels.
-
-### 3. Drift-adaptive normalisation (`--norm-stats rolling`)
-
-**Problem.** With validation statistics, GDN's deployable precision on SWaT is 0.25, against 0.73 with the official test-set statistics. The stage heatmap shows why: from about hour 35, stages 4 and 5 alarm almost continuously, and the score baseline climbs from about 5 to about 30. That is slow sensor drift in the RO stage, not attacks. Test-set statistics hide the drift by looking at the future. That is not possible in deployment.
-
-**Fix.** Each sensor's error is normalised by the median/IQR of its own previous 24 h (8640 steps), warm-started from the validation errors. Step *t* uses only steps before *t* (a unit test checks this). Errors above the sensor's validation 99.9% score are left out of the statistics (two-pass gating), so an attack is not learned as normal.
-
-**Trade-off.** Attacks that themselves look like slow drift, or attacks inside a stage that is drifting, can be partly absorbed. On a synthetic drifting plant (a mechanics check only, not a result to report) this variant cut false-alarm segments from 79 to 19 and lifted precision from 0.33 to 0.82. Event recall fell from 0.90 to 0.70.
-
-### Results on SWaT (3 seeds, mean ± std; full tables and figures in `results/stage_improvements/`)
-
-Deployable threshold (`val_q999`, from normal validation data only):
-
-| GDN normalisation | point-wise F1 | composite F1 | ROC-AUC | deployable? |
+| GDN normalisation | point-wise F1 | composite F1 | ROC-AUC | deployable |
 |---|---|---|---|---|
-| fixed validation stats (`gdn`) | 0.28 ± 0.04 | 0.27 ± 0.04 | 0.82 | yes |
-| **rolling, gated (ours)** | **0.60 ± 0.15** | **0.51 ± 0.11** | **0.88** | yes |
-| test-set stats (official code) | 0.71 ± 0.13 | 0.57 ± 0.07 | 0.89 | no (uses future data) |
+| fixed validation statistics | 0.28 ± 0.04 | 0.27 ± 0.04 | 0.82 | yes |
+| **rolling (ours)** | **0.60 ± 0.15** | **0.51 ± 0.11** | **0.88** | yes |
+| test-set statistics (official code) | 0.71 ± 0.13 | 0.57 ± 0.07 | 0.89 | no |
 
-Stage localisation (family-wise thresholds + 3-of-5 persistence; detected attacks with a known stage; chance = 0.20, always guessing stage 3 = 0.33):
+Two-timescale alarm, with 3-of-5 persistence:
 
-| GDN normalisation | attacks detected | right stage, peak rule | right stage, onset rule | stages alarmed per attack |
+| Alarm | precision | point-wise F1 | composite F1 | event recall | alarm segments |
+|---|---|---|---|---|---|
+| rolling GDN | 0.57 ± 0.28 | **0.60 ± 0.15** | 0.46 ± 0.08 | 0.45 ± 0.04 | 36 |
+| **two-timescale** | 0.40 ± 0.10 | 0.53 ± 0.09 | **0.49 ± 0.08** | **0.67 ± 0.01** | 92 |
+| envelope alone | 0.53 | 0.65 | 0.55 | 0.57 | 101 |
+
+Stage localisation (family-wise thresholds, persistence):
+
+| Alarm | attacks detected / 33 | right stage, onset | right stage, peak | right stage, misses counted wrong |
 |---|---|---|---|---|
-| fixed validation stats | 26.3 / 33 | 0.39 ± 0.05 | 0.32 ± 0.04 | 4.1 |
-| **rolling (ours)** | 19.3 / 33 | **0.55 ± 0.05** | **0.52 ± 0.01** | 3.5 |
-| test-set stats | 17.3 / 33 | 0.56 ± 0.10 | 0.55 ± 0.07 | 3.5 |
+| fixed GDN | 26.3 | 0.32 ± 0.04 | 0.39 ± 0.05 | — |
+| rolling GDN | 19.3 | 0.52 ± 0.01 | 0.55 ± 0.05 | 0.30 ± 0.03 |
+| **two-timescale** | **25.7** | **0.66 ± 0.05** | **0.64 ± 0.04** | **0.52 ± 0.03** |
 
-Findings:
+Boiling-frog ramps detected (chance in brackets):
 
-- Rolling normalisation closes most of the gap between the deployable detector and the official, non-deployable one: F1 0.28 → 0.60, against 0.71.
-- When it alarms, it names the right stage about 55% of the time, against 39% before, and it alarms fewer stages per attack.
-- It catches fewer attacks (19 against 26 of 33). End-to-end, with misses counted as wrong, stage accuracy is 0.25–0.30 for all three normalisations.
-- Many attacks set off 3–4 stages because the effect travels downstream (stages 4/5 react to almost everything). A physics rule, "the most upstream stage among those starting within 30 s", did **not** help (0.34 ± 0.03, worse than peak or onset). We report it as a negative result.
-- Family-wise thresholds give the same F1 as per-stage thresholds but fewer alarm segments with fixed statistics (27 against 40), so an operator gets fewer, more precise alerts.
-- Remaining false alarms: a roughly 15-hour stretch after the hour-33 attacks, when the plant stays in an abnormal state (gating stops the normaliser from adapting to it, by design), plus a periodic process spike that sits at the threshold.
-
-### 4. Two-timescale alarm and the boiling-frog test (`alarms.envelope_*`, `scripts/boiling_frog.py`)
-
-**Problem.** A rolling baseline adapts to slow change, so a patient attacker could ramp a reading slowly enough to be absorbed ("boiling frog"). Testing this exposed something stronger: GDN does not notice a smooth tank ramp at *any* speed we tried, with fixed or rolling statistics. It predicts each reading from the previous 50 s, and a smooth ramp is predictable from step to step.
-
-**Fix.** Add a slow channel that never adapts: an *operating envelope*. Each physically bounded sensor (tank levels LIT, flows FIT, pressures PIT/DPIT; 16 of the 51) must stay inside its training range, give or take a tolerance taken from validation data (5% of the range, or its validation excursion + 2%). Chemical analysers (AIT) are left out because their chemistry drifts naturally; pumps and valves are on/off states. Alarm = fast channel (rolling GDN score) OR slow channel, with the same 3-of-5 persistence. Validation data only, no labels; the design was fixed before looking at test results.
-
-**Boiling-frog experiment** (synthetic, 3 seeds): a tank-level reading (LIT101/301/401) ramps to 25% beyond its training range over 10 min to 12 h, then holds 30 min. Ramps go only into attack-free stretches of the real test set. Detected = a new alarm starts during the ramp. In brackets: new alarms in the same windows with no ramp (chance).
-
-| ramp | fixed | rolling | two-timescale | two-timescale median time to detect |
+| Ramp | fixed GDN | rolling GDN | two-timescale | two-timescale median time to detect |
 |---|---|---|---|---|
 | 10 min | 3/36 (1/12) | 6/36 (2/12) | **20/36** (2/12) | 8 min |
 | 1 h | 6/36 (2/12) | 9/36 (3/12) | **27/36** (2/12) | 49 min |
@@ -270,29 +129,71 @@ Findings:
 | 6 h | 7/36 (2/12) | 6/36 (2/12) | **33/36** (6/12) | 194 min |
 | 12 h | 0/18 (0/6) | 3/18 (1/6) | **18/18** (1/6) | 585 min |
 
-GDN alone (fixed or rolling) detects ramps at exactly its chance rate: none of its "detections" are caused by the ramp. The two-timescale alarm catches 56–100%, well above chance, but only once the reading leaves the normal range (for a 12 h ramp, about 9.7 h in).
-
-**Effect on the real SWaT test** (3 seeds, mean ± std, 3-of-5 persistence):
-
-| alarm | precision | point-wise F1 | composite F1 | attacks detected (event recall) | alarm segments |
-|---|---|---|---|---|---|
-| rolling GDN only | 0.57 ± 0.28 | **0.60 ± 0.15** | 0.46 ± 0.08 | 0.45 ± 0.04 | 36 |
-| **two-timescale (rolling + envelope)** | 0.40 ± 0.10 | 0.53 ± 0.09 | **0.49 ± 0.08** | **0.67 ± 0.01** | 92 |
-| envelope alone (reference) | 0.53 | 0.65 | 0.55 | 0.57 | 101 |
-
-| stage localisation (family-wise, persistence) | attacks detected / 33 | right stage, onset | right stage, peak | right stage end-to-end (misses = wrong) |
-|---|---|---|---|---|
-| rolling GDN only | 19.3 | 0.52 ± 0.01 | 0.55 ± 0.05 | 0.30 ± 0.03 |
-| **two-timescale** | **25.7** | **0.66 ± 0.05** | **0.64 ± 0.04** | **0.52 ± 0.03** |
-
 Findings:
 
-- The two-timescale alarm catches more real attacks (45% → 67%), raises composite F1 (0.46 → 0.49), and lifts end-to-end right-stage localisation from 0.30 to 0.52.
-- The cost is precision: the envelope adds false alarms (point-wise F1 0.60 → 0.53; alarm segments 36 → 92). We did not tune it further, because that would need held-out labelled data.
-- The envelope on its own scores F1 0.65 on SWaT. Many SWaT attacks push a physical sensor out of range, so a plain range check is a strong baseline that published deep models are rarely compared against.
+- Rolling normalisation lifts deployable F1 from 0.28 to 0.60, close to the official 0.71 that uses future data.
+- GDN alone detects smooth ramps only at its chance rate. The two-timescale alarm catches 56–100% of them, once the reading leaves its normal range.
+- The two-timescale alarm catches more real attacks (45% → 67%) and names the right stage end-to-end in 52% of attacks, up from 30%. It costs precision: alarm segments rise from 36 to 92.
+- A plain range check scores F1 0.65 on SWaT, a strong baseline that published deep models are rarely compared against.
+- Choosing the most upstream alarmed stage did not help (0.34 ± 0.03). We report it as a negative result.
 
-### Difference from the state of the art
+Full tables and figures: `results/summary.md` and `results/stage_improvements/`.
 
-- **GDN** (Deng & Hooi 2021) ranks *sensors* for explanation, but does not evaluate the ranking against ground truth. Its official code normalises with test-set statistics, which needs future data.
-- **Garg et al. 2021** score *sensor*-level root-cause ranking (HitRate@k) with an oracle threshold.
-- This project (a) evaluates operator-level **stage** localisation of deployable alarms, (b) calibrates stage alarms to one plant-wide false-alarm budget, (c) replaces test-set normalisation with a causal, gated rolling normaliser, and (d) shows that GDN is blind to smooth ramps and closes that gap with a non-adaptive operating envelope (two-timescale alarm), tested against an adaptive "boiling frog" attacker.
+## Novelty
+
+- **GDN** (Deng & Hooi 2021) ranks sensors to explain alarms but never checks the ranking against ground truth, and its official code normalises with test-set statistics.
+- **Garg et al. 2021** score sensor-level root causes with a threshold chosen using test labels.
+- **This project** evaluates stage localisation of deployable alarms against ground truth, calibrates stage alarms to one plant-wide false-alarm budget, replaces test-set normalisation with a causal rolling one, and shows that GDN cannot see smooth ramps. It closes that gap with a non-adaptive operating envelope and tests it against a slow-ramp attacker.
+
+## Reproduce the experiments
+
+Activate the environment with `source .venv/bin/activate`. One run is one dataset, model and seed:
+
+```bash
+python -m swatad.run --dataset swat --model gdn --seed 0
+```
+
+| Flag | Meaning |
+|---|---|
+| `--dataset {swat,wadi}` | dataset |
+| `--model {pca,iforest,usad,gdn}` | detector |
+| `--seed N` | random seed, default 0 |
+| `--norm-stats {val,test,rolling}` | GDN error normalisation, default `val` |
+| `--reuse` | load the saved model from `models/` instead of training |
+| `--reuse-tag T` | with `--reuse`, load the model saved under tag `T` |
+| `--tag _x` | suffix for output file names |
+| `--drift-tol 1.5` | drop sensors that drift out of range on validation data |
+| `--config-from {swat,wadi}` | use the other dataset's hyperparameters |
+| `--quick` | 5% of training data, 2 epochs; a smoke test that saves nothing |
+
+| Command | What it does | Time on CPU |
+|---|---|---|
+| `bash scripts/run_all.sh` | all models × 3 seeds, both datasets | an hour or more |
+| `bash scripts/run_improvements.sh` | GDN with fixed, test-set and rolling normalisation, then the boiling-frog test | 7–10 min |
+| `python scripts/report.py` | `results/*.json` → `results/summary.md` | seconds |
+| `python scripts/figures.py` | score traces, stage heatmaps and protocol bars → `results/fig_*.png` | seconds |
+| `python scripts/compare.py` | side-by-side table of the GDN runs | seconds |
+| `python -m pytest -q` | Python tests; no dataset needed | under a minute |
+| `cd simulation && npm test` | simulation tests | seconds |
+
+Both scripts skip runs that already have results. Each run writes `results/<name>.json` (metrics) and `results/<name>_scores.npz` (raw scores).
+
+## Code layout
+
+```
+src/swatad/
+  convert.py     raw xlsx/csv → Parquet
+  data.py        load, downsample, scale, split, windows, drift guard
+  models/        PCA, Isolation Forest, USAD, GDN
+  metrics.py     thresholds and metrics
+  alarms.py      stage alarms, family-wise thresholds, operating envelope, persistence
+  localise.py    SWaT root causes → attacked stage; localisation scoring
+  run.py         one experiment run
+  serve.py       live detector for the demo
+scripts/         experiment grids, report, figures, boiling-frog test
+simulation/      3D plant (Three.js) and its Node server
+tests/           unit tests
+results/         figures and summary tables
+presentation/    final presentation slides
+demo/            demo video
+```

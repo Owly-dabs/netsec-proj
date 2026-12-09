@@ -23,7 +23,7 @@ import numpy as np
 
 RESULTS = Path("results")
 NAME = re.compile(r"swat_(?P<run>.+)_s(?P<seed>\d+)$")
-ALARMS = [  # (label, metrics block, stage-localisation block)
+ALARMS = [
     ("one threshold", "val_q999_persist", "stage_fw_persist"),
     ("two-timescale", "two_scale_persist", "stage_fw_two_scale_persist"),
 ]

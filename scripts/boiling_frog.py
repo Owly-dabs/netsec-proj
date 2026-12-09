@@ -49,7 +49,7 @@ def ramp_starts(labels: np.ndarray, dur: int, first: int = 2160) -> list[int]:
 def inject(x: np.ndarray, j: int, s: int, dur: int) -> np.ndarray:
     x = x.copy()
     v0 = float(x[s, j])
-    target = 1 + TARGET_BEYOND if v0 < 0.5 else -TARGET_BEYOND   # towards the far edge
+    target = 1 + TARGET_BEYOND if v0 < 0.5 else -TARGET_BEYOND
     x[s:s + dur, j] = np.linspace(v0, target, dur)
     x[s + dur:s + dur + HOLD, j] = target
     return x

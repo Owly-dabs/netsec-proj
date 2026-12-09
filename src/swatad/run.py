@@ -118,9 +118,7 @@ def main(argv: list[str] | None = None) -> dict:
     metrics = {k: evaluate(scores, labels, t) for k, t in thresholds.items()}
     persisted = k_of_n(scores >= thresholds["val_q999"], PERSIST_K, PERSIST_N)
     metrics["val_q999_persist"] = evaluate(persisted, labels, 0.5)
-    # Two-timescale alarm (original modification): fast channel = the score above,
-    # slow channel = fixed operating envelope of physically bounded sensors.
-    # Tolerances come from validation data only; no labels.
+    # Two-timescale alarm (see alarms.py). Envelope tolerances use validation data only.
     tol = envelope_tolerance(split.val, split.columns)
     env = envelope_alarms(split.test, tol)
     slow = env.any(axis=1)
@@ -144,7 +142,7 @@ def main(argv: list[str] | None = None) -> dict:
             persist_cols = np.stack([k_of_n(a, PERSIST_K, PERSIST_N) for a in alarms.T], axis=1).astype(bool)
             stage_sets[blk] = (ratio, alarms)
             stage_sets[f"{blk}_persist"] = (ratio, persist_cols)
-        # two-timescale per stage: family-wise fast alarms OR the stage's envelope alarms
+        # Per stage: family-wise GDN alarm OR that stage's envelope alarm.
         env_stage, _ = envelope_stage_alarms(env, split.columns)
         fw_alarms, _ = stage_alarms(sensor, split.columns, th_fw)
         fw_ratio, _ = stage_ratio(sensor, split.columns, th_fw)
