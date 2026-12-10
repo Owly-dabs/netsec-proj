@@ -23,7 +23,7 @@ You need **Python 3.10, 3.11 or 3.12** and **Node.js 20.10 or later**. PyTorch 2
 
 ```bash
 make install    # Python venv + dependencies, then builds the 3D simulation
-make start      # trained GDN + 3D plant at http://localhost:3000. Ctrl-C stops both.
+make start      # trained GDN + 3D plant at http://localhost:3000. Press r to restart both, q or Ctrl-C to stop.
 ```
 
 If `python3.11` is not on your PATH, name another version: `make install PYTHON=python3.12`.
