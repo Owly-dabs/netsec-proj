@@ -28,6 +28,16 @@ make start      # trained GDN + 3D plant at http://localhost:3000. Press r to re
 
 If `python3.11` is not on your PATH, name another version: `make install PYTHON=python3.12`.
 
+You may add the following line to the Makefile if you do not have a GPU on your machine or would rather torch ran on your CPU only.
+
+```
+install:
+	$(PYTHON) -m venv .venv
+	.venv/bin/pip install torch==2.3.1 --index-url https://download.pytorch.org/whl/cpu  # ADD THIS LINE
+	.venv/bin/pip install -e ".[dev]"
+	cd simulation && npm ci && npm run build
+```
+
 `make start` needs the SWaT data, which iTrust (SUTD) distributes on request and which is not in this zip. Place the two files as:
 
 ```
